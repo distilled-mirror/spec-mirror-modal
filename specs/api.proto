@@ -380,6 +380,13 @@ enum ServerInferenceStatsStatus {
   SERVER_INFERENCE_STATS_STATUS_UNAVAILABLE = 3;
 }
 
+enum SnapshotStatus {
+  SNAPSHOT_STATUS_UNSPECIFIED = 0;
+  SNAPSHOT_STATUS_PENDING = 1;
+  SNAPSHOT_STATUS_COMPLETE = 2;
+  SNAPSHOT_STATUS_FAILED = 3;
+}
+
 enum TaskSnapshotBehavior {
   TASK_SNAPSHOT_BEHAVIOR_UNSPECIFIED = 0;
   TASK_SNAPSHOT_BEHAVIOR_SNAPSHOT = 1;
@@ -1869,6 +1876,8 @@ message EndpointCreateRequest {
   // Dedicated endpoints only. Fields that are set override the model's default autoscaling
   // configuration. Target concurrency and scaledown rate limits are not supported.
   optional AutoscalerSettings autoscaler_settings = 13;
+  // Requires Modal admin access. Dedicated endpoints only; mutually exclusive with recipe_id.
+  optional string frontier_recipe_json = 14;
 }
 
 message EndpointCreateResponse {
@@ -2264,6 +2273,15 @@ message ExperimentalOutboundPolicy {
     reserved 2, 3;
     reserved "header_name", "header_value";
   }
+}
+
+// Experimental, unsupported queries. Parameters and results may change or be removed at any time.
+message ExperimentalQueryRequest {
+  google.protobuf.Struct params = 1;
+}
+
+message ExperimentalQueryResponse {
+  google.protobuf.Struct result = 1;
 }
 
 // A file entry when listing files in a volume or network file system.
@@ -3943,9 +3961,13 @@ message OutboundPolicy {
   }
 
   message HeaderReplacement {
-    // Secret whose keys the header value templates may reference. Empty for
+    // Secret whose keys the header value templates may reference. Unset for
     // static values.
-    string secret_id = 1;
+    oneof secret {
+      string secret_id = 1;
+      // Names an entry in the request's `outbound_policy_ephemeral_secrets`.
+      string ephemeral_secret_ref = 3;
+    }
     // Header name -> value template. A $-prefixed key name in the secret is
     // replaced with the secret value; `$$` is a literal `$`.
     map<string, string> headers = 2;
@@ -4472,6 +4494,9 @@ message SandboxCreateV2Request {
   map<string, StringMap> cloud_bucket_mount_credentials = 5;
   // Applied in order. Cannot be combined with ephemeral_secrets. If definition.secret_ids is set, it must match the secret_id entries here.
   repeated SecretSource secret_sources = 6;
+  // Values of the outbound policy's ephemeral secrets, keyed by
+  // `ephemeral_secret_ref`. Never stored.
+  map<string, StringMap> outbound_policy_ephemeral_secrets = 7;
 }
 
 message SandboxCreateV2Response {
@@ -4735,6 +4760,9 @@ message SandboxSetOutboundPolicyRequest {
   string sandbox_id = 1;
   // Replaces the Sandbox's route-based outbound policy.
   OutboundPolicy outbound_policy = 2;
+  // Values of the policy's ephemeral secrets, keyed by `ephemeral_secret_ref`.
+  // Never stored.
+  map<string, StringMap> outbound_policy_ephemeral_secrets = 3;
 }
 
 message SandboxSetOutboundPolicyResponse {}
@@ -4844,18 +4872,18 @@ message SandboxStatus {
   }
 
   State state = 1;
-  string state_str = 2; // the state as a string, for clients that predate the enum value
+  string state_str = 2; // the state's lowercase name without its prefix ("ready"), for clients that predate the enum value
   repeated State state_fallbacks = 3; // states older servers would have reported instead, most specific first
 
   TerminationReason termination_reason = 4; // only set for TERMINATING / TERMINATED
-  string termination_reason_str = 5; // see state_str
+  string termination_reason_str = 5; // see state_str ("spend_limit")
   repeated TerminationReason termination_reason_fallbacks = 6; // see state_fallbacks
 
   optional int32 exit_code = 7; // the exit status returned from the process; unset if no exit status was returned; 137 if sigkilled
   optional string message = 8; // user-facing explanation, when there is one
   google.protobuf.Timestamp since = 9; // when the Sandbox entered its current state
   optional google.protobuf.Timestamp deadline = 10; // for TERMINATING, when the Sandbox will be SIGKILLed
-  bool is_terminal = 11;
+  reserved 11; // removed is_terminal
   bool is_running = 12;
   optional bool terminated_with_error = 13;
 }
@@ -5339,6 +5367,52 @@ message SharedVolumeRemoveFileRequest {
   string shared_volume_id = 1;
   string path = 2;
   bool recursive = 3;
+}
+
+message SnapshotDeleteRequest {
+  string snapshot_id = 1;
+}
+
+message SnapshotDeleteResponse {}
+
+message SnapshotGetRequest {
+  string snapshot_id = 1;
+}
+
+message SnapshotGetResponse {
+  SnapshotMetadata metadata = 1;
+}
+
+message SnapshotMetadata {
+  string snapshot_id = 1;
+  SnapshotStatus status = 2;
+  // Root filesystem Image ID once durable, when the root filesystem was captured.
+  optional string root_filesystem_image_id = 3;
+  // Captured directory path -> Image ID once durable.
+  map<string, string> directory_image_ids = 8;
+  optional string memory_snapshot_id = 4;
+  optional string error_code = 5;
+  optional string error_message = 6;
+  double created_at = 7;
+}
+
+// What a snapshot of a Sandbox captures.
+message SnapshotSpec {
+  bool root_filesystem = 1;
+  bool memory = 2;
+  // Absolute paths of directories to capture as their own images.
+  repeated string directories = 3;
+}
+
+message SnapshotWaitRequest {
+  string snapshot_id = 1;
+  // Maximum time in seconds for this long-poll request to wait before
+  // returning the current status.
+  float timeout = 2;
+}
+
+message SnapshotWaitResponse {
+  SnapshotMetadata metadata = 1;
 }
 
 message SpindleTokenMetricsLogRequest {
@@ -6334,6 +6408,7 @@ service ModalClient {
   rpc EnvironmentSetDefaultMemberRole(EnvironmentSetDefaultMemberRoleRequest) returns (google.protobuf.Empty);
   rpc EnvironmentSetManaged(EnvironmentSetManagedRequest) returns (google.protobuf.Empty);
   rpc EnvironmentUpdate(EnvironmentUpdateRequest) returns (EnvironmentListItem);
+  rpc ExperimentalQuery(ExperimentalQueryRequest) returns (ExperimentalQueryResponse);
 
   // Modal Flash (experimental)
   rpc FlashContainerDeregister(FlashContainerDeregisterRequest) returns (google.protobuf.Empty);
@@ -6508,6 +6583,11 @@ service ModalClient {
   rpc SharedVolumeListFilesStream(SharedVolumeListFilesRequest) returns (stream SharedVolumeListFilesResponse);
   rpc SharedVolumePutFile(SharedVolumePutFileRequest) returns (SharedVolumePutFileResponse);
   rpc SharedVolumeRemoveFile(SharedVolumeRemoveFileRequest) returns (google.protobuf.Empty);
+
+  // Snapshots
+  rpc SnapshotDelete(SnapshotDeleteRequest) returns (SnapshotDeleteResponse);
+  rpc SnapshotGet(SnapshotGetRequest) returns (SnapshotGetResponse);
+  rpc SnapshotWait(SnapshotWaitRequest) returns (SnapshotWaitResponse);
 
   // Spindle
   rpc SpindleTokenMetricsLog(SpindleTokenMetricsLogRequest) returns (google.protobuf.Empty);

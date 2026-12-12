@@ -1885,12 +1885,12 @@ message EndpointCreateRequest {
   bool unauthenticated = 9;
   EndpointServingMode serving_mode = 10;
   bool shared_endpoint_notice_acknowledged = 11;
-  // Requires Modal admin access. Dedicated endpoints only; must match model.
-  optional string recipe_id = 12;
+  // Retired. Set values are rejected to avoid silently deploying another recipe.
+  optional string recipe_id = 12 [deprecated = true];
   // Dedicated endpoints only. Fields that are set override the model's default autoscaling
   // configuration. Target concurrency and scaledown rate limits are not supported.
   optional AutoscalerSettings autoscaler_settings = 13;
-  // Requires Modal admin access. Dedicated endpoints only; mutually exclusive with recipe_id.
+  // Requires Modal admin access. Dedicated endpoints only.
   optional string frontier_recipe_json = 14;
 }
 
@@ -2191,6 +2191,7 @@ message EnvironmentListItem {
   optional string created_by = 21;
   optional string created_by_avatar_url = 22;
   optional string created_by_user_id = 23;
+  optional bool is_isolated = 24;
 }
 
 message EnvironmentListResponse {
@@ -4532,7 +4533,7 @@ message SandboxCreateV2Response {
 message SandboxEntry {
   oneof kind {
     SandboxInfo sandbox = 1;
-    SxSandboxInfo persistent_sandbox = 2;
+    SxSandboxInfo sx_sandbox = 2;
   }
 }
 
@@ -5609,10 +5610,9 @@ message SxSandboxCreateResponse {
 }
 
 message SxSandboxGetRequest {
-  oneof lookup {
-    string sx_id = 1;
-    SxSandboxNameLookup name = 2;
-  }
+  reserved 2;
+  reserved "name";
+  string sx_id = 1;
 }
 
 message SxSandboxGetResponse {
@@ -5648,12 +5648,6 @@ message SxSandboxInfo {
   google.protobuf.Timestamp created_at = 11;
   // Empty if the SX Sandbox has no name.
   string name = 12;
-}
-
-message SxSandboxNameLookup {
-  string app_name = 1;
-  string environment_name = 2;
-  string name = 3;
 }
 
 message SxSandboxPauseRequest {

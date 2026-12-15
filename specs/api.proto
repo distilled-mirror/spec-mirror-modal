@@ -2192,10 +2192,12 @@ message EnvironmentListItem {
   optional string created_by_avatar_url = 22;
   optional string created_by_user_id = 23;
   optional bool is_isolated = 24;
+  optional string default_member_role_str = 25; // string repr of default_member_role for use in the client
 }
 
 message EnvironmentListResponse {
   repeated EnvironmentListItem items = 2;
+  bool restricted_environment_isolation_exempt = 3;
 }
 
 message EnvironmentMetadata {

@@ -30,6 +30,27 @@ enum AppDisconnectReason {
   APP_DISCONNECT_REASON_REMOTE_EXCEPTION = 5;
 }
 
+enum AppRunEntrypointType {
+  APP_RUN_ENTRYPOINT_TYPE_UNSPECIFIED = 0;
+  APP_RUN_ENTRYPOINT_TYPE_REMOTE_ENTRYPOINT = 1;
+}
+
+// A Run has its own lifecycle, independent of the App's deployment.
+enum AppRunState {
+  APP_RUN_STATE_UNSPECIFIED = 0;
+  APP_RUN_STATE_INITIALIZING = 1;
+  APP_RUN_STATE_RUNNING = 2;
+  APP_RUN_STATE_STOPPING = 3;
+  APP_RUN_STATE_STOPPED = 4;
+}
+
+enum AppRunStoppedReason {
+  APP_RUN_STOPPED_REASON_UNSPECIFIED = 0;
+  APP_RUN_STOPPED_REASON_COMPLETED = 1;
+  APP_RUN_STOPPED_REASON_CANCELLED = 2;
+  APP_RUN_STOPPED_REASON_TIMEOUT = 3;
+}
+
 // NOTE: make sure to update the frontend if we add a new state here
 // https://github.com/modal-labs/modal/blob/main/frontend/src/routes/(dashboard)/%5B%5Bworkspace%5D%5D/apps/+page.svelte#L95
 enum AppState {
@@ -60,6 +81,9 @@ enum AppState {
 
   // App is derived from another workspace. Acts as a static, immutable group of functions.
   APP_STATE_DERIVED = 9 [deprecated=true];
+
+  // The App has no deployment but has had a Run at some point.
+  APP_STATE_UNDEPLOYED = 10;
 }
 
 enum AppStopSource {
@@ -5633,10 +5657,16 @@ message SxSandboxCreateRequest {
 
 message SxSandboxCreateResponse {
   string sx_id = 1;
-  // The Sandbox running the first session.
+  // Legacy: the Sandbox running the first session (empty if not yet placed).
   string sandbox_id = 2;
   // The SX Sandbox as SxSandboxGet reports it once this call is done.
   SxSandboxInfo sandbox = 3;
+  oneof outcome {
+    // Fast path: generation 1 is already running at return time.
+    SxSandboxSessionAccess access = 4;
+    // Generation 1 is starting; poll SxSandboxSessionWaitStart.
+    SxSandboxSessionWait wait_start = 5;
+  }
 }
 
 message SxSandboxGetRequest {
@@ -5670,40 +5700,132 @@ message SxSandboxInfo {
   ResourceInfo resource_info = 6;
   repeated string regions = 7;
   uint32 timeout_secs = 8;
-  // True once current_sandbox_id's session should not be sent new work: it has ended, or the Sandbox is pausing or
-  // terminated. False doesn't mean that it accepts work: the session itself rejects work it can't take.
+  // True once current_sandbox_id's session is stopping or has finished and
+  // should not be sent new work. Legacy: newer clients use response outcomes
+  // and session generations instead.
   bool current_session_expired = 9;
   // The tags the SX Sandbox was created with.
   repeated SandboxTag tags = 10;
   google.protobuf.Timestamp created_at = 11;
   // Empty if the SX Sandbox has no name.
   string name = 12;
+  // Monotonically increasing session generation (1 on first create, incremented on each resume).
+  int64 generation = 13;
 }
 
 message SxSandboxPauseRequest {
+  reserved 2;
+  reserved "drain_timeout_secs";
   string sx_id = 1;
-  // How long the session lets running exec commands finish before it stops,
-  // refusing new ones meanwhile. Unset uses the SX Sandbox's own drain timeout.
-  optional uint32 drain_timeout_secs = 2;
 }
 
 message SxSandboxPauseResponse {
-  // The Sandbox of the session being paused, which is stopped unless it has already finished. Unset if the SX Sandbox
-  // was already paused.
+  // Legacy: the Sandbox of the session being paused, which is stopped unless it has
+  // already finished. Unset if the SX Sandbox was already paused.
   optional string sandbox_id = 1;
   // The SX Sandbox as SxSandboxGet reports it once this call is done.
   SxSandboxInfo sandbox = 2;
+  oneof outcome {
+    // Fast path: the sandbox was already paused (session already stopped).
+    SxSandboxSessionStopped stopped = 3;
+    // The session is stopping; poll SxSandboxSessionWaitStop.
+    SxSandboxSessionWait wait_stop = 4;
+  }
 }
 
 message SxSandboxResumeRequest {
   string sx_id = 1;
+  // If set, opt in to wait_resume/wait_start outcomes and do not return a session
+  // whose generation is <= after_generation (0 = no generation floor).
+  optional int64 after_generation = 2;
 }
 
 message SxSandboxResumeResponse {
-  // The Sandbox running the new session.
+  // Legacy: the Sandbox running/starting the session (empty when outcome is wait_resume).
   string sandbox_id = 1;
   // The SX Sandbox as SxSandboxGet reports it once this call is done.
   SxSandboxInfo sandbox = 2;
+  oneof outcome {
+    // Fast path: a session (> after_generation) is already running.
+    SxSandboxSessionAccess access = 3;
+    // A session (> after_generation) is starting; poll SxSandboxSessionWaitStart.
+    SxSandboxSessionWait wait_start = 4;
+    // The sandbox is still stopping or on a generation <= after_generation;
+    // sleep poll_after_ms and call SxSandboxResume again.
+    SxSandboxSessionWait wait_resume = 5;
+  }
+}
+
+message SxSandboxSessionAccess {
+  // Session generation that is running.
+  int64 generation = 1;
+  string sb_id = 2;
+  string task_id = 3;
+  CommandRouterAccess command_router_access = 4;
+}
+
+message SxSandboxSessionStopped {
+  // Session generation that finished stopping.
+  int64 generation = 1;
+  // Exit snapshot image ID saved by the sandbox's final session (or the most
+  // recent prior session if the final generation never started), set only when
+  // the sandbox has terminated or failed and a snapshot is available. May be
+  // set alongside error.
+  optional string exit_snapshot_image_id = 2;
+  // Failure or terminal reason if the session failed to start or stop cleanly,
+  // or if the sandbox reached a terminal state with an error (for example,
+  // retention expiry). May be set alongside exit_snapshot_image_id.
+  optional string error = 3;
+}
+
+message SxSandboxSessionWait {
+  // Session generation to pass to SxSandboxSessionWaitStart, SxSandboxSessionWaitStop, or SxSandboxResume.
+  int64 generation = 1;
+  // Suggested delay before issuing the next call (unset or 0 = call immediately).
+  optional uint32 poll_after_ms = 2;
+}
+
+message SxSandboxSessionWaitStartRequest {
+  string sx_id = 1;
+  // Session generation to wait for. 0 targets the sandbox's current generation.
+  int64 generation = 2;
+  // When true, wait until the session has also passed its readiness probe
+  // before returning access.
+  bool wait_until_ready = 3;
+}
+
+message SxSandboxSessionWaitStartResponse {
+  // The SX Sandbox as SxSandboxGet reports it when this call returns.
+  SxSandboxInfo sandbox = 1;
+  oneof outcome {
+    // Target generation is running (and ready if wait_until_ready is true).
+    SxSandboxSessionAccess access = 2;
+    // Target generation is still starting (or awaiting readiness); poll WaitStart again.
+    SxSandboxSessionWait wait_start = 3;
+    // Target generation is still stopping (check sandbox.terminated_at to
+    // distinguish a terminated sandbox whose shutdown is still finishing).
+    SxSandboxSessionWait wait_stop = 4;
+    // Target generation has finished stopping (paused, superseded by
+    // sandbox.generation > G, or terminated — check sandbox.terminated_at first).
+    SxSandboxSessionStopped stopped = 5;
+  }
+}
+
+message SxSandboxSessionWaitStopRequest {
+  string sx_id = 1;
+  // Session generation to wait for. Must be >= 1.
+  int64 generation = 2;
+}
+
+message SxSandboxSessionWaitStopResponse {
+  // The SX Sandbox as SxSandboxGet reports it when this call returns.
+  SxSandboxInfo sandbox = 1;
+  oneof outcome {
+    // Target generation has finished stopping and its outcome is recorded.
+    SxSandboxSessionStopped stopped = 2;
+    // Target generation is still running or draining; poll WaitStop again.
+    SxSandboxSessionWait wait_stop = 3;
+  }
 }
 
 message SxSandboxTerminateRequest {
@@ -6768,6 +6890,8 @@ service ModalClient {
   rpc SxSandboxGet(SxSandboxGetRequest) returns (SxSandboxGetResponse);
   rpc SxSandboxPause(SxSandboxPauseRequest) returns (SxSandboxPauseResponse);
   rpc SxSandboxResume(SxSandboxResumeRequest) returns (SxSandboxResumeResponse);
+  rpc SxSandboxSessionWaitStart(SxSandboxSessionWaitStartRequest) returns (SxSandboxSessionWaitStartResponse);
+  rpc SxSandboxSessionWaitStop(SxSandboxSessionWaitStopRequest) returns (SxSandboxSessionWaitStopResponse);
   rpc SxSandboxTerminate(SxSandboxTerminateRequest) returns (SxSandboxTerminateResponse);
   rpc SxSandboxTunnelsList(SxSandboxTunnelsListRequest) returns (SxSandboxTunnelsListResponse);
 

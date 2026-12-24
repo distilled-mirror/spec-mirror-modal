@@ -1982,6 +1982,7 @@ message EndpointGetInfoResponse {
     string model_path = 12;
     // Model name to send in requests to the endpoint.
     string model_name = 13;
+    string active_deployment_id = 14;
   }
 
   message EndpointHandleMetadata {
@@ -5704,7 +5705,9 @@ message SxSandboxInfo {
   // should not be sent new work. Legacy: newer clients use response outcomes
   // and session generations instead.
   bool current_session_expired = 9;
-  // The tags the SX Sandbox was created with.
+  // The tags the SX Sandbox was created with. Legacy: newer clients call
+  // SxSandboxTagsGet instead. Only SxSandboxGet returns them; empty in every
+  // other response.
   repeated SandboxTag tags = 10;
   google.protobuf.Timestamp created_at = 11;
   // Empty if the SX Sandbox has no name.
@@ -5735,8 +5738,8 @@ message SxSandboxPauseResponse {
 
 message SxSandboxResumeRequest {
   string sx_id = 1;
-  // If set, opt in to wait_resume/wait_start outcomes and do not return a session
-  // whose generation is <= after_generation (0 = no generation floor).
+  // Do not return a session whose generation is <= after_generation. Unset means
+  // 0, which any session satisfies.
   optional int64 after_generation = 2;
 }
 
@@ -5826,6 +5829,15 @@ message SxSandboxSessionWaitStopResponse {
     // Target generation is still running or draining; poll WaitStop again.
     SxSandboxSessionWait wait_stop = 3;
   }
+}
+
+message SxSandboxTagsGetRequest {
+  string sx_id = 1;
+}
+
+message SxSandboxTagsGetResponse {
+  // The tags the SX Sandbox was created with, ordered by name.
+  repeated SandboxTag tags = 1;
 }
 
 message SxSandboxTerminateRequest {
@@ -6892,6 +6904,7 @@ service ModalClient {
   rpc SxSandboxResume(SxSandboxResumeRequest) returns (SxSandboxResumeResponse);
   rpc SxSandboxSessionWaitStart(SxSandboxSessionWaitStartRequest) returns (SxSandboxSessionWaitStartResponse);
   rpc SxSandboxSessionWaitStop(SxSandboxSessionWaitStopRequest) returns (SxSandboxSessionWaitStopResponse);
+  rpc SxSandboxTagsGet(SxSandboxTagsGetRequest) returns (SxSandboxTagsGetResponse);
   rpc SxSandboxTerminate(SxSandboxTerminateRequest) returns (SxSandboxTerminateResponse);
   rpc SxSandboxTunnelsList(SxSandboxTunnelsListRequest) returns (SxSandboxTunnelsListResponse);
 

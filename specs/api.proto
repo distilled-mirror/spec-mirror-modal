@@ -2370,6 +2370,7 @@ message FileEntry {
 
 message FlashContainerDeregisterRequest {
   string service_name = 1;
+  bool is_final_deregistration = 2;
 }
 
 message FlashContainerListRequest {
@@ -2391,10 +2392,12 @@ message FlashContainerRegisterRequest {
   uint32 weight = 3;
   string host = 4;
   uint32 port = 5;
+  bool is_initial_registration = 6;
 }
 
 message FlashContainerRegisterResponse {
   string url = 1;
+  bool spanner_register_success = 2;
 }
 
 message FlashProxyUpstreamRequest {
@@ -5878,6 +5881,8 @@ message TaskClusterHelloRequest {
   string task_id = 1;
   string container_ip = 2;
   string imex_host_ip = 3;
+  // IPv4 addresses of the RDMA interfaces that this task gets
+  repeated string rdma_ips = 4;
 }
 
 message TaskClusterHelloResponse {
@@ -5891,6 +5896,8 @@ message TaskClusterHelloResponse {
   repeated string imex_peer_ips = 5;
   // GPU-memory-fabric labels, ordered by cluster rank
   repeated string fabric_ids = 6;
+  // The rdma_ips of all ranks in no particular order. Empty unless every rank sent some.
+  repeated string rdma_ips = 7;
 }
 
 message TaskCurrentInputsResponse {
